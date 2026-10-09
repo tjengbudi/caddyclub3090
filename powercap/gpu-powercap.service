@@ -1,0 +1,17 @@
+[Unit]
+Description=Cap GPUs while a Qwen3.8-27B dual (GPU 0,1, 250 W) or Flash-Next PP=3 (GPU 0,1,2; fp8kv 275 W) container runs
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+Environment="CONTAINERS=vllm-qwen38-27b-dual-max vllm-qwen38-27b-uncensored-dual-mu sglang-qwen38-27b-dflash2-dual vllm-qwen38-27b-dual-ultramax vllm-thinkingcap38-27b-dual-ultramax sglang-thinkingcap38-27b-dflash2-dual sglang-thinkingcap38-27b-dflash2-dual-c4 sglang-thinkingcap38-27b-dflash2-dual-c2 vllm-qwen38-flash-next-multi3-mtp@0,1,2 vllm-qwen38-flash-next-multi3@0,1,2 hyperqwen-qwen38-27b-single@2 vllm-qwen38-flash-next-multi3-fp8kv@0,1,2:275"
+Environment=GPUS=0,1
+Environment=CAP_W=250
+ExecStart=/usr/local/bin/gpu-powercap-watch
+ExecStopPost=/usr/local/bin/gpu-powercap-watch --restore
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

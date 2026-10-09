@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# gpu-powercap-watch — hold GPUs at a power cap while any of CONTAINERS runs;
+# restore each GPU's default power limit when no running container needs it.
+# Driven by docker start/die events, but every event re-reads the containers'
+# real state instead of trusting it.
+#
+# Each CONTAINERS entry is NAME[@GPU-LIST][:WATTS] (e.g. vllm-foo@0,1,2:275).
+# Without @GPU-LIST the entry caps GPUS; without :WATTS it uses CAP_W. When
+# several running entries cap the same GPU, the lowest cap wins. Only GPUs named
+# somewhere here are ever touched.
+#
+#   gpu-powercap-watch            watch (systemd ExecStart)
+#   gpu-powercap-watch --restore  restore defaults once and exit (ExecStopPost)
+set -u
+
+CONTAINERS="${CONTAINERS:-vllm-qwen38-27b-dual-max vllm-qwen38-27b-uncensored-dual-mu sglang-qwen38-27b-dflash2-dual vllm-qwen38-27b-dual-ultramax vllm-thinkingcap38-27b-dual-ultramax}"
+GPUS="${GPUS:-0,1}"
+CAP_W="${CAP_W:-250}"
+
+entry_name() {
+  echo "${1%%[@:]*}"
+}
+
+entry_gpus() {
+  local g="${1%%:*}"
+  if [[ "$g" == *@* ]]; then echo "${g#*@}"; else echo "$GPUS"; fi
+}
+
+entry_cap() {
+  if [[ "$1" == *:* ]]; then echo "${1##*:}"; else echo "$CAP_W"; fi
+}
+
+# Every GPU any entry can cap, once each, in index order.
+managed_gpus() {
+  local e
+  for e in $CONTAINERS; do entry_gpus "$e" | tr ',' '\n'; done | sort -nu
+}
+
+is_running() {
+  [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
+}
+
+current_limit() {
+  local w
+  w="$(nvidia-smi -i "$1" --query-gpu=power.limit --format=csv,noheader,nounits | tr -d ' ')"
+  echo "${w%.*}"
+}
+
+set_limit() {  # set_limit GPU WATTS WHY — no-op (and no log) if already there
+  [ "$(current_limit "$1")" = "$2" ] && return 0
+  nvidia-smi -i "$1" -pl "$2" >/dev/null && echo "GPU $1 → ${2}W ($3)"
+}
+
+default_limit() {
+  local w
+  w="$(nvidia-smi -i "$1" --query-gpu=power.default_limit --format=csv,noheader,nounits | tr -d ' ')"
+  echo "${w%.*}"
+}
+
+restore_defaults() {
+  local i
+  for i in $(managed_gpus); do set_limit "$i" "$(default_limit "$i")" "restored default"; done
+}
+
+sync_state() {
+  local e c w i
+  local -A cap=() why=()
+  for e in $CONTAINERS; do
+    c="$(entry_name "$e")"
+    is_running "$c" || continue
+    w="$(entry_cap "$e")"
+    for i in $(entry_gpus "$e" | tr ',' ' '); do
+      if [ -z "${cap[$i]:-}" ] || [ "$w" -lt "${cap[$i]}" ]; then
+        cap[$i]="$w"
+        why[$i]="$c"
+      fi
+    done
+  done
+  for i in $(managed_gpus); do
+    if [ -n "${cap[$i]:-}" ]; then
+      set_limit "$i" "${cap[$i]}" "cap, ${why[$i]} running"
+    else
+      set_limit "$i" "$(default_limit "$i")" "restored default"
+    fi
+  done
+}
+
+if [ "${1:-}" = "--restore" ]; then
+  restore_defaults
+  exit 0
+fi
+
+filters=()
+for e in $CONTAINERS; do filters+=(--filter "container=$(entry_name "$e")"); done
+
+sync_state
+docker events "${filters[@]}" --filter event=start --filter event=die \
+  --format '{{.Action}}' |
+while read -r _; do
+  sync_state
+done
+# docker events only exits if the daemon goes away; let systemd restart us.
+exit 1

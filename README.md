@@ -328,6 +328,44 @@ Keduanya memakai `network_mode: host` — itu yang membuat Caddy bisa mengikat
 
 ---
 
+## GPU power cap
+
+`powercap/` menyimpan daemon yang membatasi daya GPU selama engine tertentu
+hidup, dan mengembalikan limit default begitu engine itu mati. Daemon ini
+terpisah dari proxy: berjalan sebagai service systemd root di host, bukan
+sebagai container.
+
+| Berkas | Dipasang ke |
+|---|---|
+| `powercap/gpu-powercap-watch` | `/usr/local/bin/gpu-powercap-watch` |
+| `powercap/gpu-powercap.service` | `/etc/systemd/system/gpu-powercap.service` |
+
+Daftar container ada di `CONTAINERS` pada unit file. Format tiap entri
+`NAMA[@GPU][:WATT]`:
+
+- tanpa `@GPU` → GPU dari `GPUS` (default `0,1`)
+- tanpa `:WATT` → `CAP_W` (default 250 W)
+- kalau beberapa container yang hidup memakai GPU yang sama, cap terendah yang dipakai
+
+Contoh: `vllm-qwen38-flash-next-multi3-fp8kv@0,1,2:275` membatasi GPU 0–2 ke
+275 W selama Flash-Next fp8kv hidup. Angka 275 W berasal dari sweep 2026-10-09
+(`~/flash-next/powercap_sweep.py`): decode tidak berubah, prefill turun ~3%
+dibanding 350 W, dan daya saat prefill turun dari ~960 W ke ~800 W untuk tiga GPU.
+
+Pasang atau perbarui (butuh sudo):
+
+```bash
+sudo install -m 755 ~/caddy/powercap/gpu-powercap-watch /usr/local/bin/gpu-powercap-watch
+sudo install -m 644 ~/caddy/powercap/gpu-powercap.service /etc/systemd/system/gpu-powercap.service
+sudo systemctl daemon-reload && sudo systemctl restart gpu-powercap.service
+journalctl -u gpu-powercap.service -n 5 --no-pager
+```
+
+Salinan di repo ini adalah sumbernya. Ubah di sini dulu, lalu pasang ulang.
+Jangan mengedit berkas yang terpasang secara langsung.
+
+---
+
 ## Perawatan
 
 Repo `club-3090` **tidak pernah ditulisi** oleh proyek ini; dua skripnya hanya
