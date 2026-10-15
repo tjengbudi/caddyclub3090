@@ -347,8 +347,8 @@ Daftar container ada di `CONTAINERS` pada unit file. Format tiap entri
 - tanpa `:WATT` → `CAP_W` (default 250 W)
 - kalau beberapa container yang hidup memakai GPU yang sama, cap terendah yang dipakai
 
-Contoh: `vllm-qwen38-flash-next-multi3-fp8kv@0,1,2:275` membatasi GPU 0–2 ke
-275 W selama Flash-Next fp8kv hidup. Angka 275 W berasal dari sweep 2026-10-09
+Contoh: `vllm-swift15-uncensored-flash-next-multi3-mtp-fp8kv@0,1,2:275` membatasi GPU 0–2 ke
+275 W selama Swift uncensored MTP hidup. Angka 275 W berasal dari sweep 2026-10-09
 (`~/flash-next/powercap_sweep.py`): decode tidak berubah, prefill turun ~3%
 dibanding 350 W, dan daya saat prefill turun dari ~960 W ke ~800 W untuk tiga GPU.
 
