@@ -13,7 +13,7 @@
 #   gpu-powercap-watch --restore  restore defaults once and exit (ExecStopPost)
 set -u
 
-CONTAINERS="${CONTAINERS:-vllm-qwen38-27b-dual-max vllm-qwen38-27b-uncensored-dual-mu sglang-qwen38-27b-dflash2-dual vllm-qwen38-27b-dual-ultramax vllm-thinkingcap38-27b-dual-ultramax}"
+CONTAINERS="${CONTAINERS:-vllm-qwen38-27b-dual-max sglang-qwen38-27b-dflash2-dual vllm-qwen38-27b-dual-ultramax vllm-thinkingcap38-27b-dual-ultramax}"
 GPUS="${GPUS:-0,1}"
 CAP_W="${CAP_W:-250}"
 
