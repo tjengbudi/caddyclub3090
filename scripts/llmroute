@@ -14,7 +14,7 @@
 #   llmroute key clear        remove the key (proxy becomes open)
 set -uo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")/.." && pwd)"   # resolve the ~/.local/bin symlink
 source "${ROOT}/scripts/lib-discover.sh"
 
 ENVFILE="${ROOT}/.env"

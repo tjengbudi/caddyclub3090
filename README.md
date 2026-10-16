@@ -373,14 +373,16 @@ dibaca sebagai acuan. Satu-satunya kopling adalah regex prefix nama engine di
 `scripts/lib-discover.sh`:
 
 ```
-^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|flash-next(-|$))
+^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|maya-|flash-next(-|$))
 ```
 
-Semua kecuali `flash-next` adalah gabungan dua daftar di repo tersebut —
-`scripts/club3090-env.sh:46` dan `scripts/gpu-mode.sh:1035`. Kalau suatu saat
-muncul prefix engine baru di sana, tambahkan juga di sini. `flash-next` dan
-`flash-next-mtp` berasal dari `~/flash-next`, di luar club-3090, jadi ditambahkan
-manual. Engine lain di luar club-3090 juga perlu ditambahkan manual dengan cara yang sama.
+Semua kecuali `maya-` dan `flash-next` mengikuti daftar
+`CLUB_CONTAINER_PREFIX_RE_FALLBACK` di `scripts/lib/club-containers.sh` repo
+tersebut (ditambah `llamacpp-` dari daftar lamanya); `strata-` mencakup slug
+resmi Project Maya (`strata-maya-*`). Kalau suatu saat muncul prefix engine baru
+di sana, tambahkan juga di sini. `maya-` adalah slug Maya di layer lokal
+(`maya-glm53-flash-m*`), sedangkan `flash-next` dan `flash-next-mtp` berasal dari
+`~/flash-next`, di luar club-3090 — keduanya ditambahkan manual. Engine lain di luar club-3090 juga perlu ditambahkan manual dengan cara yang sama.
 
 Port diambil dari port yang di-publish container. Engine dengan
 `network_mode: host` (seperti flash-next) tidak mem-publish apa pun, jadi

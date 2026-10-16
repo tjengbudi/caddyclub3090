@@ -10,14 +10,16 @@
 # club3090-env.sh stops at the first container, we list them all, because the
 # /b/<key>/ routes need every backend.
 
-# Engine name prefixes. Union of the two lists in the club-3090 repo:
-#   scripts/club3090-env.sh:46   and   scripts/gpu-mode.sh:1035
+# Engine name prefixes. Mirrors CLUB_CONTAINER_PREFIX_RE_FALLBACK in the
+# club-3090 repo (scripts/lib/club-containers.sh), plus llamacpp- from the older
+# lists there; strata- covers the official Project Maya (strata-maya-*) slugs.
 # This is what separates an engine from the companion services that come up
 # with it (litellm, qdrant, openwebui, searxng, spark-dashboard).
 #
 # flash-next is not a club-3090 engine: it is built and run from ~/flash-next
 # (containers `flash-next` and `flash-next-mtp`), so it is listed here by hand.
-C3_ENGINE_RE='^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|flash-next(-|$))'
+# maya- is the local-layer Project Maya slugs (maya-glm53-flash-m*), also by hand.
+C3_ENGINE_RE='^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|maya-|flash-next(-|$))'
 
 # model_from_endpoint <port> — ask the engine what it serves.
 # Picks the longest id, matching club3090-env.sh's "most specific name" rule.
