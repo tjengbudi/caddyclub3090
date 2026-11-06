@@ -18,6 +18,9 @@ PREFERRED="${STATE}/preferred"
 APPLIED="${STATE}/Caddyfile.applied"
 RETRY_LOCK="${STATE}/.retry.lock"
 
+# Reasoning effort replaced on the way to a backend, as "<from> <to>".
+EFFORT_MAP="high xhigh"
+
 mkdir -p "$STATE"
 
 log() { echo "[reconcile] $*" >&2; }
@@ -62,7 +65,7 @@ fi
 # That is what makes a bare `docker restart c3proxy-caddy` self-heal: the
 # restarted Caddy is back on the bootstrap config, the signature is missing,
 # and the next reconcile pushes for real instead of trusting a local cache.
-sig_input="key=${PROXY_KEY}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
+sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
 for row in "${ROWS[@]:-}"; do sig_input+="|cand=${row}"; done
 SIG=$(printf '%s' "$sig_input" | sha256sum | cut -c1-16)
 
@@ -103,6 +106,13 @@ status_json() {
 }
 
 # --- Caddyfile generation ----------------------------------------------------
+# SGLang is skipped: its request validator is unverified for xhigh, and our
+# effort patch and the Qwen3.8 template already treat high as xhigh there.
+effort_directive() {
+	[[ "$1" =~ ^sglang- ]] && return
+	printf 'effort_map %s' "$EFFORT_MAP"
+}
+
 # handle blocks are mutually exclusive and evaluated in written order, so the
 # auth gate simply goes first.
 gen_caddyfile() {
@@ -154,6 +164,7 @@ gen_caddyfile() {
 						alias ${ALIAS}
 						target "${m}"
 						expose_alias
+						$(effort_directive "$n")
 					}
 					reverse_proxy 127.0.0.1:${p}
 				}
@@ -170,6 +181,7 @@ gen_caddyfile() {
 					alias ${ALIAS}
 					target "${ACTIVE_MODEL}"
 					expose_alias
+					$(effort_directive "$ACTIVE_NAME")
 				}
 				reverse_proxy 127.0.0.1:${ACTIVE_PORT}
 			}

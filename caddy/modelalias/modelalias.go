@@ -2,10 +2,12 @@
 // name work against an OpenAI/Anthropic-compatible backend whose real model
 // name keeps changing.
 //
-// Two things happen here:
+// Three things happen here:
 //
 //   - a request whose top-level JSON "model" field equals the configured alias
 //     gets that field swapped for the backend's real served-model-name;
+//   - a request naming a reasoning effort listed in effort_map gets that effort
+//     replaced, whichever dialect it arrived in (see effortFields);
 //   - a GET .../v1/models response gets the alias inserted into its data array,
 //     so clients that validate against the model list accept it.
 //
@@ -45,6 +47,17 @@ type Middleware struct {
 	Target string `json:"target,omitempty"`
 	// ExposeAlias adds the alias to /v1/models responses.
 	ExposeAlias bool `json:"expose_alias,omitempty"`
+	// EffortMap replaces a requested reasoning effort, e.g. "high" -> "xhigh".
+	EffortMap map[string]string `json:"effort_map,omitempty"`
+}
+
+// effortFields lists where each dialect carries the reasoning effort. An empty
+// parent means the top level of the request.
+var effortFields = []struct{ parent, key string }{
+	{"", "reasoning_effort"},                     // OpenAI chat completions
+	{"reasoning", "effort"},                      // OpenAI responses
+	{"output_config", "effort"},                  // Anthropic messages
+	{"chat_template_kwargs", "reasoning_effort"}, // vLLM / SGLang extra body
 }
 
 func (Middleware) CaddyModule() caddy.ModuleInfo {
@@ -74,7 +87,10 @@ func isModelsPath(p string) bool {
 // leaves the request exactly as it arrived — this proxy must never be the
 // reason a call breaks.
 func (m *Middleware) rewriteRequest(r *http.Request) {
-	if m.Alias == "" || m.Target == "" || r.Body == nil || r.Body == http.NoBody {
+	if (m.Alias == "" || m.Target == "") && len(m.EffortMap) == 0 {
+		return
+	}
+	if r.Body == nil || r.Body == http.NoBody {
 		return
 	}
 	if r.ContentLength > maxBody {
@@ -107,7 +123,8 @@ func (m *Middleware) rewriteRequest(r *http.Request) {
 	r.TransferEncoding = nil
 }
 
-// swap returns the body with "model" retargeted, and whether it changed.
+// swap returns the body with "model" retargeted and the effort remapped, and
+// whether either changed.
 func (m *Middleware) swap(body []byte) ([]byte, bool) {
 	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, false
@@ -117,24 +134,92 @@ func (m *Middleware) swap(body []byte) ([]byte, bool) {
 	if json.Unmarshal(body, &obj) != nil {
 		return nil, false
 	}
-	raw, ok := obj["model"]
-	if !ok {
+	changed := m.swapModel(obj)
+	if m.remapEffort(obj) {
+		changed = true
+	}
+	if !changed {
 		return nil, false
 	}
-	var name string
-	if json.Unmarshal(raw, &name) != nil || name != m.Alias {
-		return nil, false
-	}
-	repl, err := json.Marshal(m.Target)
-	if err != nil {
-		return nil, false
-	}
-	obj["model"] = repl
 	out, err := json.Marshal(obj)
 	if err != nil {
 		return nil, false
 	}
 	return out, true
+}
+
+// swapModel retargets "model" when it names the alias.
+func (m *Middleware) swapModel(obj map[string]json.RawMessage) bool {
+	if m.Alias == "" || m.Target == "" {
+		return false
+	}
+	raw, ok := obj["model"]
+	if !ok {
+		return false
+	}
+	var name string
+	if json.Unmarshal(raw, &name) != nil || name != m.Alias {
+		return false
+	}
+	repl, err := json.Marshal(m.Target)
+	if err != nil {
+		return false
+	}
+	obj["model"] = repl
+	return true
+}
+
+// remapEffort applies EffortMap to every field in effortFields.
+func (m *Middleware) remapEffort(obj map[string]json.RawMessage) bool {
+	if len(m.EffortMap) == 0 {
+		return false
+	}
+	changed := false
+	for _, f := range effortFields {
+		if f.parent == "" {
+			if m.remapField(obj, f.key) {
+				changed = true
+			}
+			continue
+		}
+		raw, ok := obj[f.parent]
+		if !ok {
+			continue
+		}
+		var sub map[string]json.RawMessage
+		if json.Unmarshal(raw, &sub) != nil || !m.remapField(sub, f.key) {
+			continue
+		}
+		out, err := json.Marshal(sub)
+		if err != nil {
+			continue
+		}
+		obj[f.parent] = out
+		changed = true
+	}
+	return changed
+}
+
+// remapField replaces obj[key] when it is a string listed in EffortMap.
+func (m *Middleware) remapField(obj map[string]json.RawMessage, key string) bool {
+	raw, ok := obj[key]
+	if !ok {
+		return false
+	}
+	var effort string
+	if json.Unmarshal(raw, &effort) != nil {
+		return false
+	}
+	to, ok := m.EffortMap[effort]
+	if !ok {
+		return false
+	}
+	repl, err := json.Marshal(to)
+	if err != nil {
+		return false
+	}
+	obj[key] = repl
+	return true
 }
 
 // serveModels buffers the model list so the alias can be added to it.
@@ -270,6 +355,15 @@ func (m *Middleware) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				}
 			case "expose_alias":
 				m.ExposeAlias = true
+			case "effort_map":
+				var from, to string
+				if !d.Args(&from, &to) {
+					return d.ArgErr()
+				}
+				if m.EffortMap == nil {
+					m.EffortMap = map[string]string{}
+				}
+				m.EffortMap[from] = to
 			default:
 				return d.Errf("unknown model_alias option %q", d.Val())
 			}

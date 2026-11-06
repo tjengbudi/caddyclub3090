@@ -312,7 +312,7 @@ Hanya `/v1/models` yang pernah di-buffer — streaming SSE lewat begitu saja.
 
 | Berkas | Isi |
 |---|---|
-| `caddy/modelalias/modelalias.go` | modul Caddy: tukar alias + sisip `/v1/models` |
+| `caddy/modelalias/modelalias.go` | modul Caddy: tukar alias, ganti effort + sisip `/v1/models` |
 | `caddy/Dockerfile` | build `xcaddy` multi-stage |
 | `router/Dockerfile` | sidecar pemantau (bash + curl + docker-cli) |
 | `scripts/lib-discover.sh` | deteksi engine, port, dan nama model |
@@ -387,3 +387,25 @@ di sana, tambahkan juga di sini. `maya-` adalah slug Maya di layer lokal
 Port diambil dari port yang di-publish container. Engine dengan
 `network_mode: host` (seperti flash-next) tidak mem-publish apa pun, jadi
 port-nya dibaca dari argumen `--port`. Sisanya diturunkan saat runtime.
+
+## Effort `high` menjadi `xhigh`
+
+Request yang meminta effort `high` diteruskan sebagai `xhigh`. Nilai lain tidak
+berubah, dan body tanpa `high` diteruskan byte-for-byte. Field yang dibaca:
+
+| Dialek | Field |
+|---|---|
+| OpenAI chat | `reasoning_effort` |
+| OpenAI responses | `reasoning.effort` |
+| Anthropic messages | `output_config.effort` |
+| vLLM / SGLang extra body | `chat_template_kwargs.reasoning_effort` |
+
+Pemetaannya ada di `EFFORT_MAP` pada `scripts/reconcile.sh`. Router memakainya
+pada reconcile berikutnya, paling lambat 60 detik. Kosongkan fungsi
+`effort_directive` untuk mematikannya.
+
+- **Flash-Next di vLLM:** template checkpoint hanya menerima `low`, `medium`, dan `xhigh`, dan melempar error untuk `high`. Rewrite ini menghindari error itu.
+- **Qwen3.8-27B di vLLM:** sama saja, karena template patch-nya sudah memetakan `high` ke `xhigh`.
+- **GLM-5.3 di Maya:** `xhigh` menjadi level `max`, level GLM yang paling panjang berpikir.
+- **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi.
+- **LiteLLM `:4000`:** tidak terpengaruh, karena langsung ke port engine, tidak lewat Caddy.
