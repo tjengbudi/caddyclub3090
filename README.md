@@ -298,6 +298,7 @@ docker compose up -d --build
                      ├─ /b/<port|nama>/v1/...   → engine mana pun
                      └─ /v1/...                 → engine aktif
                           ├ model_alias  "club3090" → "qwen3.8-27b-uncensored-fp8"
+                          ├ conv_gate    maks 3 generasi per engine, sisanya antre
                           └ reverse_proxy 127.0.0.1:8117
 
  c3proxy-router ──▶ docker events ──▶ reconcile.sh ──▶ admin API :2019
@@ -313,6 +314,7 @@ Hanya `/v1/models` yang pernah di-buffer — streaming SSE lewat begitu saja.
 | Berkas | Isi |
 |---|---|
 | `caddy/modelalias/modelalias.go` | modul Caddy: tukar alias, ganti effort + sisip `/v1/models` |
+| `caddy/modelalias/convgate.go`, `pool.go`, `convkey.go` | modul Caddy `conv_gate`: batas per engine, antrean, kunci percakapan |
 | `caddy/Dockerfile` | build `xcaddy` multi-stage |
 | `router/Dockerfile` | sidecar pemantau (bash + curl + docker-cli) |
 | `scripts/lib-discover.sh` | deteksi engine, port, dan nama model |
@@ -409,3 +411,46 @@ pada reconcile berikutnya, paling lambat 60 detik. Kosongkan fungsi
 - **GLM-5.3 di Maya:** `xhigh` menjadi level `max`, level GLM yang paling panjang berpikir.
 - **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi.
 - **LiteLLM `:4000`:** tidak terpengaruh, karena langsung ke port engine, tidak lewat Caddy.
+
+## Antrean per engine (`conv_gate`)
+
+Setiap engine melayani paling banyak **3 generasi sekaligus**. Request berikutnya
+antre di Caddy, bukan di vLLM. Batas ini berlaku per engine: `:80`,
+`/b/<nama>/`, dan `/b/<port>/` ke engine yang sama berbagi 3 slot yang sama.
+Yang dihitung hanya `POST` ke `.../chat/completions`, `.../completions`,
+`.../messages`, dan `.../responses`. `/v1/models`, `count_tokens`, health, dan
+metrics tidak pernah antre.
+
+**Mengenali sambungan.** Tiap giliran chat mengirim ulang seluruh riwayat, jadi
+system prompt dan pesan user pertama sama dari giliran 1 sampai giliran 40.
+Hash keduanya menjadi kunci percakapan (`cache_control` diabaikan, karena Claude
+Code memindahkannya tiap giliran). Request dianggap **sambungan** kalau kuncinya
+terlihat dalam 30 menit terakhir, atau kalau body-nya sudah memuat giliran
+assistant/tool. Tidak ada yang disimpan selain hash.
+
+**Urutan antrean:**
+
+1. Sambungan didahulukan, yang paling lama menunggu lebih dulu.
+2. Percakapan baru dilayani setelahnya. Setelah menunggu 30 detik, ia naik ke
+   kelas sambungan supaya tidak kelaparan.
+3. Kalau 5 menit tidak dapat slot: `503` + `Retry-After: 5`. SDK OpenAI dan
+   Anthropic sama-sama mengulang otomatis.
+
+**Slot ditahan saat tool berjalan.** Saat satu giliran percakapan multi-giliran
+selesai, slotnya ditahan 5 detik untuk giliran berikutnya. Tujuannya supaya agent
+yang sedang menjalankan tool tidak kehilangan tempat ke percakapan baru.
+Request sekali jalan tidak menahan apa-apa. Sambungan lain yang sedang antre
+boleh mengambil slot yang ditahan, karena penahanan hanya untuk menghalangi
+percakapan baru.
+
+```bash
+$ curl -s localhost/_gate | jq
+{ "pools": [ { "pool": "20254", "limit": 3, "inflight": 2, "reserved": 1,
+    "waiting_priority": 0, "waiting_new": 1, "conversations_known": 4,
+    "served": 118, "queued": 9, "slot_handoffs": 37, "timed_out": 0 } ] }
+```
+
+`llmroute status` menampilkan ringkasan yang sama per engine. Angkanya ada di
+`GATE_*` pada `scripts/reconcile.sh`, dan router memakainya pada reconcile
+berikutnya. `hold`, `max_wait`, dan `age_after` bisa diisi `off`. Antrean disimpan
+di memori Caddy, jadi restart container mengosongkannya. Reload config tidak.

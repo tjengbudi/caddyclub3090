@@ -47,6 +47,17 @@ write_key() {
 
 apply() { bash "$RECONCILE"; }
 
+# gate_lines — one "<port>\t<summary>" line per conv_gate pool, from Caddy's
+# /_gate. Empty when Caddy is down or jq is missing.
+gate_lines() {
+	command -v jq >/dev/null || return 0
+	local auth=() key
+	key=$(current_key)
+	[[ -n "$key" ]] && auth=(-H "Authorization: Bearer ${key}")
+	curl -s --max-time 2 "${auth[@]}" http://127.0.0.1/_gate 2>/dev/null | jq -r '.pools[]? |
+		"\(.pool)\tslots \(.inflight)/\(.limit) busy, \(.reserved) held · antre: \(.waiting_priority) sambungan, \(.waiting_new) baru · \(.served) dilayani, \(.timed_out) timeout"' 2>/dev/null
+}
+
 show_status() {
 	local key rows pref pin sel via active=""
 	key=$(current_key)
@@ -76,12 +87,14 @@ show_status() {
 	[[ -n "$sel" ]] && IFS=$'\t' read -r via active _ <<<"$sel"
 
 	echo "backends :"
-	local n p m u mark
+	local n p m u mark gate
+	gate=$(gate_lines)
 	for row in "${rows[@]}"; do
 		IFS=$'\t' read -r n p m u <<<"$row"
 		mark="  "
 		[[ -n "$active" && "$n" == "$active" ]] && mark="=>"
 		printf '  %s %-42s :%-5s %-30s %s\n' "$mark" "$n" "$p" "$m" "$u"
+		grep "^${p}"$'\t' <<<"$gate" | cut -f2- | sed 's/^/        /'
 	done
 	echo
 	if [[ -n "$active" ]]; then

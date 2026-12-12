@@ -21,6 +21,17 @@ RETRY_LOCK="${STATE}/.retry.lock"
 # Reasoning effort replaced on the way to a backend, as "<from> <to>".
 EFFORT_MAP="high xhigh"
 
+# Generation slots per engine (conv_gate). Every route to one engine — :80,
+# /b/<name>/, /b/<port>/ — draws from the same pool, named by its port.
+# Beyond GATE_MAX, requests queue: turns of a conversation already under way
+# first, new conversations after (or once they have waited GATE_AGE_AFTER).
+# After a turn ends its slot is held GATE_HOLD for that conversation's next
+# turn, so an agent running a tool does not lose its place.
+GATE_MAX=3
+GATE_HOLD=5s
+GATE_MAX_WAIT=5m
+GATE_AGE_AFTER=30s
+
 mkdir -p "$STATE"
 
 log() { echo "[reconcile] $*" >&2; }
@@ -65,7 +76,7 @@ fi
 # That is what makes a bare `docker restart c3proxy-caddy` self-heal: the
 # restarted Caddy is back on the bootstrap config, the signature is missing,
 # and the next reconcile pushes for real instead of trusting a local cache.
-sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
+sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
 for row in "${ROWS[@]:-}"; do sig_input+="|cand=${row}"; done
 SIG=$(printf '%s' "$sig_input" | sha256sum | cut -c1-16)
 
@@ -113,6 +124,17 @@ effort_directive() {
 	printf 'effort_map %s' "$EFFORT_MAP"
 }
 
+gate_block() { # <port>
+	cat <<-EOF
+		conv_gate ${1} {
+			max_inflight ${GATE_MAX}
+			hold ${GATE_HOLD}
+			max_wait ${GATE_MAX_WAIT}
+			age_after ${GATE_AGE_AFTER}
+		}
+	EOF
+}
+
 # handle blocks are mutually exclusive and evaluated in written order, so the
 # auth gate simply goes first.
 gen_caddyfile() {
@@ -122,6 +144,8 @@ gen_caddyfile() {
 		admin ${ADMIN}
 		auto_https off
 		order model_alias before reverse_proxy
+		order conv_gate after model_alias
+		order conv_gate_status before respond
 		log {
 			output stderr
 			level ERROR
@@ -151,6 +175,10 @@ gen_caddyfile() {
 			respond \`$(status_json)\` 200
 		}
 
+		handle /_gate {
+			conv_gate_status
+		}
+
 	EOF
 
 	# One route per backend, keyed by both container name and port.
@@ -166,6 +194,7 @@ gen_caddyfile() {
 						expose_alias
 						$(effort_directive "$n")
 					}
+					$(gate_block "$p")
 					reverse_proxy 127.0.0.1:${p}
 				}
 
@@ -183,6 +212,7 @@ gen_caddyfile() {
 					expose_alias
 					$(effort_directive "$ACTIVE_NAME")
 				}
+				$(gate_block "$ACTIVE_PORT")
 				reverse_proxy 127.0.0.1:${ACTIVE_PORT}
 			}
 		}

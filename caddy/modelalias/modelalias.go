@@ -90,14 +90,32 @@ func (m *Middleware) rewriteRequest(r *http.Request) {
 	if (m.Alias == "" || m.Target == "") && len(m.EffortMap) == 0 {
 		return
 	}
-	if r.Body == nil || r.Body == http.NoBody {
+	body, ok := bufferBody(r)
+	if !ok {
 		return
 	}
-	if r.ContentLength > maxBody {
+
+	newBody, changed := m.swap(body)
+	if !changed {
 		return
+	}
+
+	r.Body = io.NopCloser(bytes.NewReader(newBody))
+	r.ContentLength = int64(len(newBody))
+	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
+	r.TransferEncoding = nil
+}
+
+// bufferBody reads a JSON request body into memory and puts an identical copy
+// back on r, so the next handler sees exactly what arrived. It returns false,
+// with the body still intact, when there is no body, it is not JSON, or it is
+// too big to hold.
+func bufferBody(r *http.Request) ([]byte, bool) {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength > maxBody {
+		return nil, false
 	}
 	if ct := r.Header.Get("Content-Type"); ct != "" && !strings.Contains(strings.ToLower(ct), "json") {
-		return
+		return nil, false
 	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
@@ -107,20 +125,11 @@ func (m *Middleware) rewriteRequest(r *http.Request) {
 			io.Reader
 			io.Closer
 		}{io.MultiReader(bytes.NewReader(body), r.Body), r.Body}
-		return
+		return nil, false
 	}
 	r.Body.Close()
-
-	newBody, changed := m.swap(body)
-	if !changed {
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		return
-	}
-
-	r.Body = io.NopCloser(bytes.NewReader(newBody))
-	r.ContentLength = int64(len(newBody))
-	r.Header.Set("Content-Length", strconv.Itoa(len(newBody)))
-	r.TransferEncoding = nil
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	return body, true
 }
 
 // swap returns the body with "model" retargeted and the effort remapped, and
