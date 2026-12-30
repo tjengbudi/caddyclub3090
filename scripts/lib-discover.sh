@@ -19,7 +19,7 @@
 # flash-next is not a club-3090 engine: it is built and run from ~/flash-next
 # (containers `flash-next` and `flash-next-mtp`), so it is listed here by hand.
 # maya- is the local-layer Project Maya slugs (maya-glm53-flash-m*), also by hand.
-C3_ENGINE_RE='^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|maya-|flash-next(-|$))'
+C3_ENGINE_RE='^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|qengine-|maya-|flash-next(-|$))'
 
 # model_from_endpoint <port> — ask the engine what it serves.
 # Picks the longest id, matching club3090-env.sh's "most specific name" rule.
@@ -64,7 +64,7 @@ port_from_args() {
 # model_from_name <container> — last resort, same rewrites as club3090-env.sh.
 model_from_name() {
 	printf '%s' "$1" \
-		| sed -E 's/^(vllm|llamacpp|llama-cpp|sglang|beellama|ik-llama)-//' \
+		| sed -E 's/^(vllm|llamacpp|llama-cpp|sglang|beellama|ik-llama|qengine|strata-maya|strata)-//' \
 		| sed -e 's/qwen36/qwen3.6/g' -e 's/qwen38/qwen3.8/g' -e 's/gemma4/gemma-4/g'
 }
 

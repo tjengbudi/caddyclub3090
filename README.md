@@ -298,7 +298,7 @@ docker compose up -d --build
                      ├─ /b/<port|nama>/v1/...   → engine mana pun
                      └─ /v1/...                 → engine aktif
                           ├ model_alias  "club3090" → "qwen3.8-27b-uncensored-fp8"
-                          ├ conv_gate    maks 3 generasi per engine, sisanya antre
+                          ├ conv_gate    maks 5 generasi per engine, sisanya antre
                           └ reverse_proxy 127.0.0.1:8117
 
  c3proxy-router ──▶ docker events ──▶ reconcile.sh ──▶ admin API :2019
@@ -375,7 +375,7 @@ dibaca sebagai acuan. Satu-satunya kopling adalah regex prefix nama engine di
 `scripts/lib-discover.sh`:
 
 ```
-^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|maya-|flash-next(-|$))
+^(vllm-|llamacpp-|llama-cpp-|sglang-|beellama-|ik-llama-|club3090-|tabbyapi-|exl3-|exllamav3-|strata-|qengine-|maya-|flash-next(-|$))
 ```
 
 Semua kecuali `maya-` dan `flash-next` mengikuti daftar
@@ -409,14 +409,16 @@ pada reconcile berikutnya, paling lambat 60 detik. Kosongkan fungsi
 - **Flash-Next di vLLM:** template checkpoint hanya menerima `low`, `medium`, dan `xhigh`, dan melempar error untuk `high`. Rewrite ini menghindari error itu.
 - **Qwen3.8-27B di vLLM:** sama saja, karena template patch-nya sudah memetakan `high` ke `xhigh`.
 - **GLM-5.3 di Maya:** `xhigh` menjadi level `max`, level GLM yang paling panjang berpikir.
+- **Muse Glimmer 1.5:** mendukung `high` dan `xhigh`; `high` berjalan di `xhigh`, default model ini.
+- **NemoChonk:** dilewati (`EFFORT_SKIP_RE`). Levelnya `low`, `high`, `max`, dan `xhigh` dibaca sebagai `max`.
 - **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi.
 - **LiteLLM `:4000`:** tidak terpengaruh, karena langsung ke port engine, tidak lewat Caddy.
 
 ## Antrean per engine (`conv_gate`)
 
-Setiap engine melayani paling banyak **3 generasi sekaligus**. Request berikutnya
+Setiap engine melayani paling banyak **5 generasi sekaligus**. Request berikutnya
 antre di Caddy, bukan di vLLM. Batas ini berlaku per engine: `:80`,
-`/b/<nama>/`, dan `/b/<port>/` ke engine yang sama berbagi 3 slot yang sama.
+`/b/<nama>/`, dan `/b/<port>/` ke engine yang sama berbagi 5 slot yang sama.
 Yang dihitung hanya `POST` ke `.../chat/completions`, `.../completions`,
 `.../messages`, dan `.../responses`. `/v1/models`, `count_tokens`, health, dan
 metrics tidak pernah antre.
@@ -445,7 +447,7 @@ percakapan baru.
 
 ```bash
 $ curl -s localhost/_gate | jq
-{ "pools": [ { "pool": "20254", "limit": 3, "inflight": 2, "reserved": 1,
+{ "pools": [ { "pool": "20254", "limit": 5, "inflight": 2, "reserved": 1,
     "waiting_priority": 0, "waiting_new": 1, "conversations_known": 4,
     "served": 118, "queued": 9, "slot_handoffs": 37, "timed_out": 0 } ] }
 ```

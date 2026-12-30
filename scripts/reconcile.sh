@@ -20,6 +20,11 @@ RETRY_LOCK="${STATE}/.retry.lock"
 
 # Reasoning effort replaced on the way to a backend, as "<from> <to>".
 EFFORT_MAP="high xhigh"
+# Containers whose efforts pass through untouched. SGLang: its request validator
+# is unverified for xhigh, and our effort patch and the Qwen3.8 template already
+# treat high as xhigh there. NemoChonk: its levels are low/high/max and it reads
+# xhigh as max, so the rewrite would turn its default into its longest.
+EFFORT_SKIP_RE='^sglang-|nemochonk'
 
 # Generation slots per engine (conv_gate). Every route to one engine — :80,
 # /b/<name>/, /b/<port>/ — draws from the same pool, named by its port.
@@ -27,7 +32,7 @@ EFFORT_MAP="high xhigh"
 # first, new conversations after (or once they have waited GATE_AGE_AFTER).
 # After a turn ends its slot is held GATE_HOLD for that conversation's next
 # turn, so an agent running a tool does not lose its place.
-GATE_MAX=3
+GATE_MAX=5
 GATE_HOLD=5s
 GATE_MAX_WAIT=5m
 GATE_AGE_AFTER=30s
@@ -76,7 +81,7 @@ fi
 # That is what makes a bare `docker restart c3proxy-caddy` self-heal: the
 # restarted Caddy is back on the bootstrap config, the signature is missing,
 # and the next reconcile pushes for real instead of trusting a local cache.
-sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
+sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|effort_skip=${EFFORT_SKIP_RE}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
 for row in "${ROWS[@]:-}"; do sig_input+="|cand=${row}"; done
 SIG=$(printf '%s' "$sig_input" | sha256sum | cut -c1-16)
 
@@ -117,10 +122,8 @@ status_json() {
 }
 
 # --- Caddyfile generation ----------------------------------------------------
-# SGLang is skipped: its request validator is unverified for xhigh, and our
-# effort patch and the Qwen3.8 template already treat high as xhigh there.
 effort_directive() {
-	[[ "$1" =~ ^sglang- ]] && return
+	[[ "$1" =~ $EFFORT_SKIP_RE ]] && return
 	printf 'effort_map %s' "$EFFORT_MAP"
 }
 
