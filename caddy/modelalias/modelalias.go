@@ -2,12 +2,14 @@
 // name work against an OpenAI/Anthropic-compatible backend whose real model
 // name keeps changing.
 //
-// Three things happen here:
+// Four things happen here:
 //
 //   - a request whose top-level JSON "model" field equals the configured alias
 //     gets that field swapped for the backend's real served-model-name;
 //   - a request naming a reasoning effort listed in effort_map gets that effort
 //     replaced, whichever dialect it arrived in (see effortFields);
+//   - a generation request that names no steering vector gets the configured
+//     one (QEngine's top-level "steering" field);
 //   - a GET .../v1/models response gets the alias inserted into its data array,
 //     so clients that validate against the model list accept it.
 //
@@ -49,6 +51,9 @@ type Middleware struct {
 	ExposeAlias bool `json:"expose_alias,omitempty"`
 	// EffortMap replaces a requested reasoning effort, e.g. "high" -> "xhigh".
 	EffortMap map[string]string `json:"effort_map,omitempty"`
+	// Steering is the QEngine steering vector for generation requests that
+	// carry neither "steering" nor its alias "ablate".
+	Steering string `json:"steering,omitempty"`
 }
 
 // effortFields lists where each dialect carries the reasoning effort. An empty
@@ -87,7 +92,8 @@ func isModelsPath(p string) bool {
 // leaves the request exactly as it arrived — this proxy must never be the
 // reason a call breaks.
 func (m *Middleware) rewriteRequest(r *http.Request) {
-	if (m.Alias == "" || m.Target == "") && len(m.EffortMap) == 0 {
+	steer := m.Steering != "" && r.Method == http.MethodPost && isGenerationPath(r.URL.Path)
+	if (m.Alias == "" || m.Target == "") && len(m.EffortMap) == 0 && !steer {
 		return
 	}
 	body, ok := bufferBody(r)
@@ -95,7 +101,7 @@ func (m *Middleware) rewriteRequest(r *http.Request) {
 		return
 	}
 
-	newBody, changed := m.swap(body)
+	newBody, changed := m.swap(body, steer)
 	if !changed {
 		return
 	}
@@ -132,9 +138,9 @@ func bufferBody(r *http.Request) ([]byte, bool) {
 	return body, true
 }
 
-// swap returns the body with "model" retargeted and the effort remapped, and
-// whether either changed.
-func (m *Middleware) swap(body []byte) ([]byte, bool) {
+// swap returns the body with "model" retargeted, the effort remapped and, when
+// steer is set, the default steering vector added, and whether any changed.
+func (m *Middleware) swap(body []byte, steer bool) ([]byte, bool) {
 	if trimmed := bytes.TrimLeft(body, " \t\r\n"); len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, false
 	}
@@ -145,6 +151,9 @@ func (m *Middleware) swap(body []byte) ([]byte, bool) {
 	}
 	changed := m.swapModel(obj)
 	if m.remapEffort(obj) {
+		changed = true
+	}
+	if steer && m.addSteering(obj) {
 		changed = true
 	}
 	if !changed {
@@ -175,6 +184,22 @@ func (m *Middleware) swapModel(obj map[string]json.RawMessage) bool {
 		return false
 	}
 	obj["model"] = repl
+	return true
+}
+
+// addSteering names the default vector unless the client made its own choice:
+// "steering": false, another vector, or the "ablate" alias all win.
+func (m *Middleware) addSteering(obj map[string]json.RawMessage) bool {
+	for _, key := range []string{"steering", "ablate"} {
+		if _, ok := obj[key]; ok {
+			return false
+		}
+	}
+	name, err := json.Marshal(m.Steering)
+	if err != nil {
+		return false
+	}
+	obj["steering"] = name
 	return true
 }
 
@@ -373,6 +398,10 @@ func (m *Middleware) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 					m.EffortMap = map[string]string{}
 				}
 				m.EffortMap[from] = to
+			case "steering":
+				if !d.Args(&m.Steering) {
+					return d.ArgErr()
+				}
 			default:
 				return d.Errf("unknown model_alias option %q", d.Val())
 			}

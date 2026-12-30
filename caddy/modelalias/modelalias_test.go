@@ -2,6 +2,9 @@ package modelalias
 
 import (
 	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +37,7 @@ func TestEffortRemappedInEveryDialect(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			out, changed := newMiddleware().swap([]byte(c.body))
+			out, changed := newMiddleware().swap([]byte(c.body), false)
 			if !changed {
 				t.Fatal("not changed")
 			}
@@ -49,14 +52,14 @@ func TestEffortRemappedInEveryDialect(t *testing.T) {
 }
 
 func TestSiblingFieldsSurvive(t *testing.T) {
-	out, _ := newMiddleware().swap([]byte(`{"reasoning":{"effort":"high","summary":"auto"}}`))
+	out, _ := newMiddleware().swap([]byte(`{"reasoning":{"effort":"high","summary":"auto"}}`), false)
 	if got := field(t, out, "reasoning", "summary"); got != "auto" {
 		t.Fatalf("summary = %q", got)
 	}
 }
 
 func TestAliasAndEffortTogether(t *testing.T) {
-	out, changed := newMiddleware().swap([]byte(`{"model":"club3090","reasoning_effort":"high"}`))
+	out, changed := newMiddleware().swap([]byte(`{"model":"club3090","reasoning_effort":"high"}`), false)
 	if !changed || field(t, out, "model") != "real" || field(t, out, "reasoning_effort") != "xhigh" {
 		t.Fatalf("changed=%v body=%s", changed, out)
 	}
@@ -76,7 +79,7 @@ func TestLeftAlone(t *testing.T) {
 		`[1,2]`,
 		`not json`,
 	} {
-		if out, changed := newMiddleware().swap([]byte(body)); changed {
+		if out, changed := newMiddleware().swap([]byte(body), false); changed {
 			t.Errorf("%s changed to %s", body, out)
 		}
 	}
@@ -84,7 +87,50 @@ func TestLeftAlone(t *testing.T) {
 
 func TestNoMapKeepsOldBehaviour(t *testing.T) {
 	m := &Middleware{Alias: "club3090", Target: "real"}
-	if _, changed := m.swap([]byte(`{"model":"x","reasoning_effort":"high"}`)); changed {
+	if _, changed := m.swap([]byte(`{"model":"x","reasoning_effort":"high"}`), false); changed {
 		t.Fatal("changed without effort_map")
+	}
+}
+
+func TestSteeringAddedOnlyWhenClientIsSilent(t *testing.T) {
+	const absent = "<absent>"
+	for _, c := range []struct{ method, path, body, want string }{
+		{"POST", "/v1/chat/completions", `{"model":"x"}`, `"vec"`},
+		{"POST", "/v1/messages", `{"model":"x"}`, `"vec"`},
+		{"POST", "/v1/responses", `{"model":"x"}`, `"vec"`},
+		{"POST", "/v1/chat/completions", `{"steering":false}`, `false`},
+		{"POST", "/v1/chat/completions", `{"steering":null}`, `null`},
+		{"POST", "/v1/chat/completions", `{"steering":"other"}`, `"other"`},
+		{"POST", "/v1/chat/completions", `{"ablate":false}`, absent},
+		{"POST", "/v1/messages/count_tokens", `{"model":"x"}`, absent},
+		{"POST", "/v1/embeddings", `{"model":"x"}`, absent},
+	} {
+		r := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		r.Header.Set("Content-Type", "application/json")
+		(&Middleware{Steering: "vec"}).rewriteRequest(r)
+		body, _ := io.ReadAll(r.Body)
+		if int64(len(body)) != r.ContentLength {
+			t.Errorf("%s %s: length %d, header %d", c.path, c.body, len(body), r.ContentLength)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(body, &obj); err != nil {
+			t.Fatal(err)
+		}
+		got := absent
+		if raw, ok := obj["steering"]; ok {
+			got = string(raw)
+		}
+		if got != c.want {
+			t.Errorf("%s %s: steering = %s, want %s", c.path, c.body, got, c.want)
+		}
+	}
+}
+
+func TestSteeringOffByDefault(t *testing.T) {
+	const in = `{"model":"x"}`
+	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(in))
+	newMiddleware().rewriteRequest(r)
+	if body, _ := io.ReadAll(r.Body); string(body) != in {
+		t.Fatalf("body = %s", body)
 	}
 }

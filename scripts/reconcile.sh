@@ -26,6 +26,14 @@ EFFORT_MAP="high xhigh"
 # xhigh as max, so the rewrite would turn its default into its longest.
 EFFORT_SKIP_RE='^sglang-|nemochonk'
 
+# QEngine steering vector added to generation requests that choose none
+# themselves, as "<container regex> <vector>"; the first match wins. A client's
+# own "steering" (false included) always wins. Empty the list to turn it off.
+STEER_MAP=(
+	"nemochonk mistral5_refusal"
+	"glimmer glimmer_refusal"
+)
+
 # Generation slots per engine (conv_gate). Every route to one engine — :80,
 # /b/<name>/, /b/<port>/ — draws from the same pool, named by its port.
 # Beyond GATE_MAX, requests queue: turns of a conversation already under way
@@ -74,6 +82,44 @@ elif [[ ${#ROWS[@]} -gt 1 ]]; then
 	AMBIGUOUS=1
 fi
 
+# --- steering vectors --------------------------------------------------------
+# steering_for <container> <port> — the vector to add for this engine, if any.
+#
+# Only a vector the engine says it has loaded: naming another one is a 400 on
+# every request. An engine too busy to answer keeps its last known vector for
+# as long as it is the same container start, because switching the steering
+# makes every open conversation read its prompt again.
+steering_for() {
+	local name="$1" port="$2" row re vec="" body started memo
+	[[ "$name" =~ ^qengine- ]] || return 0
+	for row in "${STEER_MAP[@]:-}"; do
+		read -r re vec <<<"$row"
+		[[ -n "$re" && "$name" =~ $re ]] && break
+		vec=""
+	done
+	[[ -z "$vec" ]] && return 0
+
+	started=$(docker inspect --format '{{.State.StartedAt}}' "$name" 2>/dev/null)
+	memo="${STATE}/steering.${name}"
+	if body=$(curl -sf --max-time 3 "http://127.0.0.1:${port}/v1/steering" 2>/dev/null); then
+		if printf '%s' "$body" | grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"${vec}\""; then
+			printf '%s\n' "${started} ${vec}" >"$memo"
+			printf '%s' "$vec"
+		else
+			rm -f "$memo"
+		fi
+	elif [[ -n "$started" && "$(read_state "$memo")" == "${started} ${vec}" ]]; then
+		printf '%s' "$vec"
+	fi
+}
+
+declare -A STEER=()
+for row in "${ROWS[@]:-}"; do
+	[[ -z "$row" ]] && continue
+	IFS=$'\t' read -r n p _ <<<"$row"
+	STEER[$n]=$(steering_for "$n" "$p")
+done
+
 # --- config signature --------------------------------------------------------
 # A fingerprint of everything that shapes the config. It is embedded in the
 # /_status body, which means it also shows up in Caddy's live JSON config —
@@ -83,6 +129,7 @@ fi
 # and the next reconcile pushes for real instead of trusting a local cache.
 sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|effort_skip=${EFFORT_SKIP_RE}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
 for row in "${ROWS[@]:-}"; do sig_input+="|cand=${row}"; done
+for n in "${!STEER[@]}"; do sig_input+="|steer=${n}:${STEER[$n]}"; done
 SIG=$(printf '%s' "$sig_input" | sha256sum | cut -c1-16)
 
 # --- JSON helpers ------------------------------------------------------------
@@ -125,6 +172,10 @@ status_json() {
 effort_directive() {
 	[[ "$1" =~ $EFFORT_SKIP_RE ]] && return
 	printf 'effort_map %s' "$EFFORT_MAP"
+}
+
+steering_directive() { # <container>
+	[[ -n "${STEER[$1]:-}" ]] && printf 'steering %s' "${STEER[$1]}"
 }
 
 gate_block() { # <port>
@@ -196,6 +247,7 @@ gen_caddyfile() {
 						target "${m}"
 						expose_alias
 						$(effort_directive "$n")
+						$(steering_directive "$n")
 					}
 					$(gate_block "$p")
 					reverse_proxy 127.0.0.1:${p}
@@ -214,6 +266,7 @@ gen_caddyfile() {
 					target "${ACTIVE_MODEL}"
 					expose_alias
 					$(effort_directive "$ACTIVE_NAME")
+					$(steering_directive "$ACTIVE_NAME")
 				}
 				$(gate_block "$ACTIVE_PORT")
 				reverse_proxy 127.0.0.1:${ACTIVE_PORT}

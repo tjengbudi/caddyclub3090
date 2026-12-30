@@ -313,7 +313,7 @@ Hanya `/v1/models` yang pernah di-buffer — streaming SSE lewat begitu saja.
 
 | Berkas | Isi |
 |---|---|
-| `caddy/modelalias/modelalias.go` | modul Caddy: tukar alias, ganti effort + sisip `/v1/models` |
+| `caddy/modelalias/modelalias.go` | modul Caddy: tukar alias, ganti effort, tambah steering + sisip `/v1/models` |
 | `caddy/modelalias/convgate.go`, `pool.go`, `convkey.go` | modul Caddy `conv_gate`: batas per engine, antrean, kunci percakapan |
 | `caddy/Dockerfile` | build `xcaddy` multi-stage |
 | `router/Dockerfile` | sidecar pemantau (bash + curl + docker-cli) |
@@ -413,6 +413,22 @@ pada reconcile berikutnya, paling lambat 60 detik. Kosongkan fungsi
 - **NemoChonk:** dilewati (`EFFORT_SKIP_RE`). Levelnya `low`, `high`, `max`, dan `xhigh` dibaca sebagai `max`.
 - **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi.
 - **LiteLLM `:4000`:** tidak terpengaruh, karena langsung ke port engine, tidak lewat Caddy.
+
+## Steering otomatis untuk engine QEngine
+
+Request generasi ke NemoChonk dan Muse Glimmer lewat Caddy (`:80` dan `/b/...`)
+otomatis mendapat vektor steering, kecuali client memilih sendiri.
+
+| Container `qengine-*` | Vektor |
+|---|---|
+| nama memuat `nemochonk` | `mistral5_refusal` |
+| nama memuat `glimmer` | `glimmer_refusal` |
+
+- **Client menang.** Body yang sudah punya `steering` (termasuk `false`) atau `ablate` tidak diubah. `"steering": false` mematikannya untuk satu request.
+- **Hanya kalau vektornya dimuat.** Reconcile bertanya ke `/v1/steering` engine. Slug yang jalan tanpa `QE_STEERING` diteruskan apa adanya, karena nama vektor yang tidak dikenal menghasilkan `400`.
+- **Mematikan semuanya:** kosongkan `STEER_MAP` di `scripts/reconcile.sh`. Berlaku paling lambat 60 detik.
+- **Vektornya menghapus perilaku menolak** dari model, untuk semua client yang memakai `:80`.
+- **LiteLLM `:4000`** dan port engine langsung tidak terpengaruh.
 
 ## Antrean per engine (`conv_gate`)
 
