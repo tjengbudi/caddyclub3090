@@ -390,10 +390,22 @@ Port diambil dari port yang di-publish container. Engine dengan
 `network_mode: host` (seperti flash-next) tidak mem-publish apa pun, jadi
 port-nya dibaca dari argumen `--port`. Sisanya diturunkan saat runtime.
 
-## Effort `high` menjadi `xhigh`
+## Pemetaan effort per model
 
-Request yang meminta effort `high` diteruskan sebagai `xhigh`. Nilai lain tidak
-berubah, dan body tanpa `high` diteruskan byte-for-byte. Field yang dibaca:
+Level effort yang tidak dimiliki sebuah model diganti dengan level yang memang
+dipakai model itu untuknya. Level yang didukung tidak pernah diubah, begitu juga
+`none`.
+
+| Model | Level yang didukung | Pemetaan |
+|---|---|---|
+| Qwen3.8 27B dan Flash-Next, serta turunannya (Swift 1.5, ThinkingCap, Minachist) | `low`, `medium`, `xhigh` | `minimal`→`low`, `high`→`xhigh`, `max`→`xhigh` |
+| GLM-5.3, DeepSeek V4.1, NemoChonk | `low`, `high`, `max` | `minimal`→`low`, `medium`→`high`, `xhigh`→`max` |
+| Muse Glimmer 1.5 | `low`, `medium`, `high`, `xhigh` | `minimal`→`low`, `max`→`xhigh` |
+| Qwen4-35B | `low`, `high`, `xhigh` | `minimal`→`low`, `medium`→`high`, `max`→`xhigh` |
+| Hy4, Hy4.1 | `high` | semua selain `none`→`high` |
+| SGLang (semua model) dan model lain | - | diteruskan apa adanya |
+
+Field yang dibaca:
 
 | Dialek | Field |
 |---|---|
@@ -402,16 +414,12 @@ berubah, dan body tanpa `high` diteruskan byte-for-byte. Field yang dibaca:
 | Anthropic messages | `output_config.effort` |
 | vLLM / SGLang extra body | `chat_template_kwargs.reasoning_effort` |
 
-Pemetaannya ada di `EFFORT_MAP` pada `scripts/reconcile.sh`. Router memakainya
-pada reconcile berikutnya, paling lambat 60 detik. Kosongkan fungsi
-`effort_directive` untuk mematikannya.
+Tabelnya ada di `EFFORT_RULES` pada `scripts/reconcile.sh`, dicocokkan dengan
+nama container dan nama model. Router memakainya pada reconcile berikutnya,
+paling lambat 60 detik. Kosongkan daftarnya untuk mematikan semua pemetaan.
 
-- **Flash-Next di vLLM:** template checkpoint hanya menerima `low`, `medium`, dan `xhigh`, dan melempar error untuk `high`. Rewrite ini menghindari error itu.
-- **Qwen3.8-27B di vLLM:** sama saja, karena template patch-nya sudah memetakan `high` ke `xhigh`.
-- **GLM-5.3 di Maya:** `xhigh` menjadi level `max`, level GLM yang paling panjang berpikir.
-- **Muse Glimmer 1.5:** mendukung `high` dan `xhigh`; `high` berjalan di `xhigh`, default model ini.
-- **NemoChonk:** dilewati (`EFFORT_SKIP_RE`). Levelnya `low`, `high`, `max`, dan `xhigh` dibaca sebagai `max`.
-- **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi.
+- **Qwen3.8:** template checkpoint melempar error untuk level di luar daftarnya. Pemetaan ini menghindari error itu.
+- **SGLang:** dilewati, karena `xhigh` di level request belum terverifikasi, dan template-nya sudah memetakan `high` dan `max` sendiri.
 - **LiteLLM `:4000`:** tidak terpengaruh, karena langsung ke port engine, tidak lewat Caddy.
 
 ## Steering otomatis untuk engine QEngine

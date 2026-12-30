@@ -18,13 +18,28 @@ PREFERRED="${STATE}/preferred"
 APPLIED="${STATE}/Caddyfile.applied"
 RETRY_LOCK="${STATE}/.retry.lock"
 
-# Reasoning effort replaced on the way to a backend, as "<from> <to>".
-EFFORT_MAP="high xhigh"
-# Containers whose efforts pass through untouched. SGLang: its request validator
-# is unverified for xhigh, and our effort patch and the Qwen3.8 template already
-# treat high as xhigh there. NemoChonk: its levels are low/high/max and it reads
-# xhigh as max, so the rewrite would turn its default into its longest.
-EFFORT_SKIP_RE='^sglang-|nemochonk'
+# Reasoning efforts replaced on the way to a backend: only names the model has
+# no level for, each sent as the level the model itself treats it as. A level
+# the model has is never touched, nor is "none". Rows are
+# "<regex> <from>:<to> ...", matched on "<container> <model>", lower case; the
+# first match wins, and a model without a row passes through.
+# Levels: `effort.levels` in club-3090 scripts/lib/profiles/models/*.yml, and
+# DeepSeek's from its Maya launcher.
+EFFORT_RULES=(
+	# SGLang (Qwen3.8 only): its template folds high and max itself, and its
+	# request validator is unverified for xhigh.
+	"^sglang-"
+	# low, high, max
+	"nemochonk|glm-?5|deepseek minimal:low medium:high xhigh:max"
+	# low, medium, high, xhigh
+	"glimmer minimal:low max:xhigh"
+	# low, high, xhigh
+	"qwen4 minimal:low medium:high max:xhigh"
+	# high only
+	"hy4 minimal:high low:high medium:high xhigh:high max:high"
+	# low, medium, xhigh: Qwen3.8 27B and Flash-Next with their fine-tunes
+	"qwen3\.?8|flash-next|swift1\.?5|thinkingcap38 minimal:low high:xhigh max:xhigh"
+)
 
 # QEngine steering vector added to generation requests that choose none
 # themselves, as "<container regex> <vector>"; the first match wins. A client's
@@ -127,7 +142,7 @@ done
 # That is what makes a bare `docker restart c3proxy-caddy` self-heal: the
 # restarted Caddy is back on the bootstrap config, the signature is missing,
 # and the next reconcile pushes for real instead of trusting a local cache.
-sig_input="key=${PROXY_KEY}|effort=${EFFORT_MAP}|effort_skip=${EFFORT_SKIP_RE}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
+sig_input="key=${PROXY_KEY}|effort=${EFFORT_RULES[*]}|gate=${GATE_MAX}:${GATE_HOLD}:${GATE_MAX_WAIT}:${GATE_AGE_AFTER}|active=${ACTIVE_NAME}:${ACTIVE_PORT}:${ACTIVE_MODEL}|via=${VIA}|pref=${PREF}|amb=${AMBIGUOUS}"
 for row in "${ROWS[@]:-}"; do sig_input+="|cand=${row}"; done
 for n in "${!STEER[@]}"; do sig_input+="|steer=${n}:${STEER[$n]}"; done
 SIG=$(printf '%s' "$sig_input" | sha256sum | cut -c1-16)
@@ -169,9 +184,16 @@ status_json() {
 }
 
 # --- Caddyfile generation ----------------------------------------------------
-effort_directive() {
-	[[ "$1" =~ $EFFORT_SKIP_RE ]] && return
-	printf 'effort_map %s' "$EFFORT_MAP"
+effort_directive() { # <container> <model>
+	local rule re pairs pair subject="${1,,} ${2,,}"
+	for rule in "${EFFORT_RULES[@]:-}"; do
+		read -r re pairs <<<"$rule"
+		[[ -n "$re" && "$subject" =~ $re ]] || continue
+		for pair in $pairs; do
+			printf 'effort_map %s %s\n' "${pair%%:*}" "${pair#*:}"
+		done
+		return 0
+	done
 }
 
 steering_directive() { # <container>
@@ -246,7 +268,7 @@ gen_caddyfile() {
 						alias ${ALIAS}
 						target "${m}"
 						expose_alias
-						$(effort_directive "$n")
+						$(effort_directive "$n" "$m")
 						$(steering_directive "$n")
 					}
 					$(gate_block "$p")
@@ -265,7 +287,7 @@ gen_caddyfile() {
 					alias ${ALIAS}
 					target "${ACTIVE_MODEL}"
 					expose_alias
-					$(effort_directive "$ACTIVE_NAME")
+					$(effort_directive "$ACTIVE_NAME" "$ACTIVE_MODEL")
 					$(steering_directive "$ACTIVE_NAME")
 				}
 				$(gate_block "$ACTIVE_PORT")
