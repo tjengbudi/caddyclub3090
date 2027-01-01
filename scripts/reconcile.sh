@@ -60,6 +60,14 @@ GATE_HOLD=5s
 GATE_MAX_WAIT=5m
 GATE_AGE_AFTER=30s
 
+# QEngine metrics dashboard. QE_METRICS_PORT publishes it on the host loopback
+# (127.0.0.1:9393 by default); this exposes it on the LAN through Caddy. Caddy
+# runs with net=host, so it can reach that loopback — but it must listen on a
+# DIFFERENT port (docker already holds 9393 on 127.0.0.1). DASH_PORT is the LAN
+# port; empty turns the route off. Override with C3_DASH_PORT / C3_DASH_TARGET.
+DASH_PORT="${C3_DASH_PORT-8393}"
+DASH_TARGET="${C3_DASH_TARGET:-127.0.0.1:9393}"
+
 mkdir -p "$STATE"
 
 log() { echo "[reconcile] $*" >&2; }
@@ -315,6 +323,17 @@ gen_caddyfile() {
 				respond \`{"error":{"message":"no club-3090 backend is running","type":"service_unavailable","code":503}}\` 503
 			}
 		}
+		EOF
+	fi
+
+	# QEngine metrics dashboard on the LAN (separate listener; ws upgrades pass
+	# through reverse_proxy automatically). No API key: read-only metrics.
+	if [[ -n "$DASH_PORT" ]]; then
+		cat <<-EOF
+
+			:${DASH_PORT} {
+				reverse_proxy ${DASH_TARGET}
+			}
 		EOF
 	fi
 }

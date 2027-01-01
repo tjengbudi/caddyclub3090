@@ -78,11 +78,29 @@ discover() {
 		[[ -z "$name" ]] && continue
 		[[ "$name" =~ $C3_ENGINE_RE ]] || continue
 
-		port=$(printf '%s' "$ports" | sed -n 's/^[^:]*:\([0-9]\+\)->.*/\1/p' | head -1)
+		# A container may publish several host ports (e.g. the OpenAI API plus
+		# QEngine's metrics/dashboard port). Pick the one that actually answers
+		# /v1/models — the metrics port does not. While still booting none does,
+		# so fall back to a non-loopback port (the API is published on 0.0.0.0,
+		# the metrics override only on 127.0.0.1), then to the first published.
+		port=""; model=""
+		local entry hp addr fb_port="" nonlo_port=""
+		while IFS= read -r entry || [[ -n "$entry" ]]; do
+			[[ -z "$entry" ]] && continue
+			hp=$(printf '%s' "$entry" | sed -n 's/.*:\([0-9]\+\)->.*/\1/p')
+			addr=$(printf '%s' "$entry" | sed -n 's/^\(.*\):[0-9]\+->.*/\1/p')
+			[[ -z "$hp" ]] && continue
+			[[ -z "$fb_port" ]] && fb_port="$hp"
+			[[ "$addr" != "127.0.0.1" && "$addr" != "::1" && -z "$nonlo_port" ]] && nonlo_port="$hp"
+			if [[ -z "$port" ]]; then
+				model=$(model_from_endpoint "$hp") && [[ -n "$model" ]] && port="$hp"
+			fi
+		done < <(printf '%s' "$ports" | tr ',' '\n' | sed 's/^ *//')
+		[[ -z "$port" ]] && port="${nonlo_port:-$fb_port}"
 		[[ -z "$port" ]] && port=$(port_from_args "$name")
 		[[ -z "$port" ]] && continue
 
-		model=$(model_from_endpoint "$port")
+		[[ -z "$model" ]] && model=$(model_from_endpoint "$port")
 		[[ -z "$model" ]] && model=$(model_from_args "$name")
 		[[ -z "$model" ]] && model=$(model_from_name "$name")
 
