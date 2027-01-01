@@ -1,21 +1,31 @@
 #!/usr/bin/env bash
-# gpu-powercap-watch — hold GPUs at a power cap while any of CONTAINERS runs;
+# gpu-powercap-watch — hold GPUs at a power cap while any listed container runs;
 # restore each GPU's default power limit when no running container needs it.
 # Driven by docker start/die events, but every event re-reads the containers'
 # real state instead of trusting it.
 #
-# Each CONTAINERS entry is NAME[@GPU-LIST][:WATTS] (e.g. vllm-foo@0,1,2:275).
+# The list is the file CONF, read again when it changes (within POLL_S). Each
+# entry is NAME[@GPU-LIST][:WATTS] (e.g. vllm-foo@0,1,2:275), one per line.
 # Without @GPU-LIST the entry caps GPUS; without :WATTS it uses CAP_W. When
-# several running entries cap the same GPU, the lowest cap wins. Only GPUs named
-# somewhere here are ever touched.
+# several running entries cap the same GPU, the lowest cap wins.
+#
+# CONF belongs to a normal user while this runs as root, so it is parsed as
+# data: a line must match ENTRY_RE, its GPUs must be in ALLOWED_GPUS and its
+# watts in MIN_W..MAX_W, or it is skipped. Other GPUs are never touched.
 #
 #   gpu-powercap-watch            watch (systemd ExecStart)
 #   gpu-powercap-watch --restore  restore defaults once and exit (ExecStopPost)
 set -u
 
-CONTAINERS="${CONTAINERS:-vllm-qwen38-27b-dual-max sglang-qwen38-27b-dflash2-dual vllm-qwen38-27b-dual-ultramax vllm-thinkingcap38-27b-dual-ultramax}"
+CONF="${CONF:-/home/budi/caddy/powercap/containers.conf}"
 GPUS="${GPUS:-0,1}"
 CAP_W="${CAP_W:-250}"
+ALLOWED_GPUS="${ALLOWED_GPUS:-0,1,2}"
+MIN_W="${MIN_W:-150}"
+MAX_W="${MAX_W:-350}"
+POLL_S="${POLL_S:-10}"
+ENTRY_RE='^[A-Za-z0-9][A-Za-z0-9_.-]*(@[0-9](,[0-9])*)?(:[1-9][0-9]{2})?$'
+CONTAINERS=""
 
 entry_name() {
   echo "${1%%[@:]*}"
@@ -30,14 +40,53 @@ entry_cap() {
   if [[ "$1" == *:* ]]; then echo "${1##*:}"; else echo "$CAP_W"; fi
 }
 
-# Every GPU any entry can cap, once each, in index order.
+entry_ok() {
+  local i w
+  [[ "$1" =~ $ENTRY_RE ]] || return 1
+  for i in $(entry_gpus "$1" | tr ',' ' '); do
+    [[ ",$ALLOWED_GPUS," == *",$i,"* ]] || return 1
+  done
+  w="$(entry_cap "$1")"
+  [ "$w" -ge "$MIN_W" ] && [ "$w" -le "$MAX_W" ]
+}
+
 managed_gpus() {
-  local e
-  for e in $CONTAINERS; do entry_gpus "$e" | tr ',' '\n'; done | sort -nu
+  tr ',' '\n' <<<"$ALLOWED_GPUS"
+}
+
+conf_stamp() {
+  stat -Lc '%Y.%s.%i' "$CONF" 2>/dev/null
+}
+
+# A missing or empty list keeps the one in use: an editor replacing the file
+# must not lift every cap.
+load_conf() {
+  local line new="" n=0
+  if [ ! -f "$CONF" ] || [ ! -r "$CONF" ]; then
+    echo "cannot read $CONF, keeping the current list"
+    return 1
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="${line//[[:space:]]/}"
+    [ -n "$line" ] || continue
+    if entry_ok "$line"; then
+      new+="$line "
+      n=$((n + 1))
+    else
+      echo "skipped a line of $CONF: ${line@Q}"
+    fi
+  done <"$CONF"
+  if [ "$n" -eq 0 ]; then
+    echo "no valid entry in $CONF, keeping the current list"
+    return 1
+  fi
+  CONTAINERS="$new"
+  echo "loaded $n entries from $CONF"
 }
 
 is_running() {
-  [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
+  [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null </dev/null)" = "true" ]
 }
 
 current_limit() {
@@ -90,14 +139,24 @@ if [ "${1:-}" = "--restore" ]; then
   exit 0
 fi
 
-filters=()
-for e in $CONTAINERS; do filters+=(--filter "container=$(entry_name "$e")"); done
-
+exec 3< <(exec docker events --filter type=container --filter event=start --filter event=die \
+  --format '{{.Action}}')
+stamp="$(conf_stamp)"
+load_conf
 sync_state
-docker events "${filters[@]}" --filter event=start --filter event=die \
-  --format '{{.Action}}' |
-while read -r _; do
-  sync_state
+while :; do
+  read -r -t "$POLL_S" -u 3 _
+  rc=$?
+  # 0: an event; above 128: POLL_S passed with none; else docker events ended.
+  if [ "$rc" -gt 0 ] && [ "$rc" -le 128 ]; then break; fi
+  now="$(conf_stamp)"
+  if [ "$now" != "$stamp" ]; then
+    stamp="$now"
+    load_conf
+    sync_state
+  elif [ "$rc" -eq 0 ]; then
+    sync_state
+  fi
 done
 # docker events only exits if the daemon goes away; let systemd restart us.
 exit 1

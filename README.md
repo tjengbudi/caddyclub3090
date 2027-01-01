@@ -341,9 +341,12 @@ sebagai container.
 |---|---|
 | `powercap/gpu-powercap-watch` | `/usr/local/bin/gpu-powercap-watch` |
 | `powercap/gpu-powercap.service` | `/etc/systemd/system/gpu-powercap.service` |
+| `powercap/containers.conf` | tidak dipasang; dibaca langsung dari repo ini |
 
-Daftar container ada di `CONTAINERS` pada unit file. Format tiap entri
-`NAMA[@GPU][:WATT]`:
+Daftar container ada di `powercap/containers.conf`, satu entri per baris. Cukup
+simpan file itu: daemon membacanya ulang dalam ~10 detik, tanpa sudo. Hanya GPU
+0–2 dan 150–350 W yang diterima; baris lain dilewati dan dicatat di journal.
+Format tiap entri `NAMA[@GPU][:WATT]`:
 
 - tanpa `@GPU` → GPU dari `GPUS` (default `0,1`)
 - tanpa `:WATT` → `CAP_W` (default 250 W)
@@ -354,7 +357,7 @@ Contoh: `vllm-swift15-uncensored-flash-next-multi3-mtp-fp8kv@0,1,2:275` membatas
 (`~/flash-next/powercap_sweep.py`): decode tidak berubah, prefill turun ~3%
 dibanding 350 W, dan daya saat prefill turun dari ~960 W ke ~800 W untuk tiga GPU.
 
-Pasang atau perbarui (butuh sudo):
+Pasang atau perbarui skrip dan unit-nya (butuh sudo; tidak perlu untuk mengubah daftar):
 
 ```bash
 sudo install -m 755 ~/caddy/powercap/gpu-powercap-watch /usr/local/bin/gpu-powercap-watch
